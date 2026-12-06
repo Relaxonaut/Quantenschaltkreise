@@ -1,4 +1,19 @@
 .venv/
 __pycache__/
 .idea/
-
+lesson_01_qubit.py
+test.py
+benchmarks_old_old.py
+test_benchmarks.py
+/benchmarks_old.py
+/evalutaor_test_valite.py
+/Evaluator_Anforderungen_v0.2.md
+/evaluator_test.py
+/evaluator_test_optimization.py
+/evaluator_test_synthese.py
+/test_benchmarks (# Edit conflict 2026-12-03 jchjglC #).py
+/test_optimization_ancilla.py
+/Quantenschaltkreis_AI/test_benchmarks_v0_4.py
+/test_simulator.py
+Quantenschaltkreis_AI/Benchmark_Katalog_v0.4.md
+.md

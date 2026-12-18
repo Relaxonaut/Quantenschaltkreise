@@ -6,7 +6,13 @@ from qiskit.quantum_info import (
     process_fidelity
 )
 import numpy as np
-from simulator import simulate
+
+from Quantenschaltkreis_AI.test_benchmarks_v0_4 import original_operator
+from simulator import (
+    simulate,
+    simulate_noisy_state,
+    simulate_noisy_channel
+)
 
 
 def validate_circuit(
@@ -205,6 +211,146 @@ def compare_circuit_isometries(
         "original_ancilla_clean": original_ancilla_leakage <= 1e-10,
         "optimized_ancilla_clean": optimized_ancilla_leakage <= 1e-10
     }
+def evaluate_state_preparation_robustness(
+    circuit: QuantumCircuit,
+    targetvector: Statevector,
+    logical_num_qubits: int,
+    ideal_fidelity: float,
+    p_1q: float,
+    p_2q: float
+) -> dict:
+    noisy_state = simulate_noisy_state(circuit, p_1q=p_1q, p_2q=p_2q)
+
+    expected_target_dimension = 2 ** logical_num_qubits
+
+    if targetvector.data.size != expected_target_dimension:
+        raise ValueError(
+            "Target state dimension does not match logical qubit count."
+        )
+    expanded_target = np.zeros(
+        2 ** logical_num_qubits,
+        dtype=complex
+    )
+
+    expanded_target[:expected_target_dimension] = targetvector.data
+
+    expanded_target = Statevector(expanded_target)
+
+    noisy_fidelity = float(
+        state_fidelity(noisy_state, expanded_target)
+    )
+
+    fidelity_drop = ideal_fidelity - noisy_fidelity
+
+    return {
+        "status": "completed",
+        "p_1q": p_1q,
+        "p_2q": p_2q,
+        "ideal_fidelity": ideal_fidelity,
+        "noisy_fidelity": noisy_fidelity,
+        "fidelity_drop": fidelity_drop
+    }
+
+
+def evaluate_gate_synthesis_robustness(
+    circuit: QuantumCircuit,
+    target_operator: Operator,
+    logical_num_qubits: int,
+    ideal_fidelity: float,
+    p_1q: float,
+    p_2q: float
+) -> dict:
+    if circuit.num_qubits != logical_num_qubits:
+        raise ValueError(
+            "Noisy channel evaluation currently does not support ancillas."
+        )
+
+    noisy_channel = simulate_noisy_channel(circuit, p_1q=p_1q, p_2q=p_2q)
+    noisy_fidelity = float(process_fidelity(noisy_channel, target_operator))
+
+    fidelity_drop = ideal_fidelity - noisy_fidelity
+
+    return {
+        "status": "completed",
+        "p_1q": p_1q,
+        "p_2q": p_2q,
+        "ideal_fidelity": ideal_fidelity,
+        "noisy_fidelity": noisy_fidelity,
+        "fidelity_drop": fidelity_drop
+    }
+
+def evaluate_circuit_optimization_robustness(
+    original_circuit: QuantumCircuit,
+    optimized_circuit: QuantumCircuit,
+    logical_num_qubits: int,
+    p_1q: float,
+    p_2q: float
+) -> dict:
+    if original_circuit.num_qubits != optimized_circuit.num_qubits:
+        raise ValueError(
+            "Circuits are not kompatible"
+        )
+    elif original_circuit.num_qubits != logical_num_qubits or optimized_circuit.num_qubits != logical_num_qubits:
+        raise ValueError(
+            "Noisy channel evaluation currently does not support ancillas."
+        )
+
+    comparison = compare_circuit_isometries(
+        original_circuit,
+        optimized_circuit,
+        logical_num_qubits
+    )
+
+    function_preserved = (
+            comparison["isometry_fidelity"] >= 0.999
+            and comparison["original_ancilla_clean"]
+            and comparison["optimized_ancilla_clean"]
+    )
+
+    if not function_preserved:
+        return {"status": "function_not_preserved"}
+    original_noisy_channel = simulate_noisy_channel(original_circuit, p_1q=p_1q, p_2q=p_2q)
+    optimized_noisy_channel = simulate_noisy_channel(optimized_circuit, p_1q=p_1q, p_2q=p_2q)
+    optimized_target_operator = Operator(optimized_circuit)
+
+    target_operator = Operator(original_circuit)
+
+    original_noisy_fidelity = float(
+        process_fidelity(original_noisy_channel, target_operator)
+    )
+
+    optimized_noisy_fidelity = float(
+        process_fidelity(optimized_noisy_channel, target_operator)
+    )
+
+    original_ideal_fidelity = process_fidelity(
+        target_operator,
+        target_operator
+    )
+
+    optimized_ideal_fidelity = process_fidelity(
+        optimized_target_operator,
+        target_operator
+    )
+
+    original_fidelity_drop = original_ideal_fidelity - original_noisy_fidelity
+    optimized_fidelity_drop = optimized_ideal_fidelity - optimized_noisy_fidelity
+
+    robustness_improvement = (
+            original_fidelity_drop - optimized_fidelity_drop
+    )
+
+    return {
+    "status": "completed",
+    "p_1q": p_1q,
+    "p_2q": p_2q,
+    "original_noisy_fidelity": original_noisy_fidelity,
+    "optimized_noisy_fidelity": optimized_noisy_fidelity,
+    "original_fidelity_drop": original_fidelity_drop,
+    "optimized_fidelity_drop": optimized_fidelity_drop,
+    "robustness_improvement": robustness_improvement
+}
+
 
 
 def evaluate_state_preparation(
@@ -352,7 +498,8 @@ def evaluate(
     target_state: Statevector | None = None,
     target_operator: Operator | None = None,
     original_circuit: QuantumCircuit | None = None,
-    benchmark_id: str | None = None
+    benchmark_id: str | None = None,
+    noise_profile: dict | None = None
 ) -> dict:
 
     if task not in (
@@ -416,6 +563,66 @@ def evaluate(
             circuit,
             logical_num_qubits
         )
+    if noise_profile is not None:
+
+        required_keys = {"p_1q", "p_2q"}
+        missing_keys = required_keys - noise_profile.keys()
+
+        if missing_keys:
+            raise ValueError(
+                f"Noise profile is missing: {missing_keys}"
+            )
+
+        if not result["functional"]:
+
+            result["robustness"] = {
+                "status": "not_functional",
+                "noise_profile_id": noise_profile.get("profile_id")
+            }
+
+        elif task == "state_preparation":
+
+            robustness = evaluate_state_preparation_robustness(
+                circuit,
+                target_state,
+                logical_num_qubits,
+                ideal_fidelity=result["fidelity"],
+                p_1q=noise_profile["p_1q"],
+                p_2q=noise_profile["p_2q"]
+            )
+
+            robustness["noise_profile_id"] = noise_profile.get("profile_id")
+            result["robustness"] = robustness
+
+        elif task == "gate_synthesis":
+
+            if circuit.num_qubits != logical_num_qubits:
+
+                result["robustness"] = {
+                    "status": "not_supported_ancillas",
+                    "noise_profile_id": noise_profile.get("profile_id")
+                }
+
+            else:
+
+                robustness = evaluate_gate_synthesis_robustness(
+                    circuit,
+                    target_operator,
+                    logical_num_qubits,
+                    ideal_fidelity=result["isometry_fidelity"],
+                    p_1q=noise_profile["p_1q"],
+                    p_2q=noise_profile["p_2q"]
+                )
+
+                robustness["noise_profile_id"] = noise_profile.get("profile_id")
+                result["robustness"] = robustness
+
+        else:
+
+            result["robustness"] = {
+                "status": "not_implemented_yet",
+                "noise_profile_id": noise_profile.get("profile_id")
+            }
 
     result["benchmark_id"] = benchmark_id
     result["valid"] = True

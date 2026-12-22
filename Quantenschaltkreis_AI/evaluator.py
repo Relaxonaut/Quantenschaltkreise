@@ -7,13 +7,15 @@ from qiskit.quantum_info import (
 )
 import numpy as np
 
-from Quantenschaltkreis_AI.test_benchmarks_v0_4 import original_operator
 from simulator import (
     simulate,
     simulate_noisy_state,
     simulate_noisy_channel
 )
-
+from simulation_resources import (
+    SimulationResourceError,
+    check_simulation_resources,
+)
 
 def validate_circuit(
     circuit: object,
@@ -118,6 +120,10 @@ def evaluate_isometry_fidelity(
         raise ValueError(
             "Circuit has fewer qubits than the logical system."
         )
+    check_simulation_resources(
+        circuit.num_qubits,
+        "operator"
+    )
 
     actual_operator = Operator(circuit).data
 
@@ -157,6 +163,12 @@ def compare_circuit_isometries(
         raise ValueError("Optimized circuit has too few qubits.")
 
     logical_dimension = 2 ** logical_num_qubits
+
+    check_simulation_resources(
+        max(original_circuit.num_qubits, optimized_circuit.num_qubits),
+        "operator",
+        simultaneous_objects=2
+    )
 
     original_operator = Operator(original_circuit).data
     optimized_operator = Operator(optimized_circuit).data
@@ -219,7 +231,17 @@ def evaluate_state_preparation_robustness(
     p_1q: float,
     p_2q: float
 ) -> dict:
-    noisy_state = simulate_noisy_state(circuit, p_1q=p_1q, p_2q=p_2q)
+    try:
+        noisy_state = simulate_noisy_state(
+            circuit,
+            p_1q=p_1q,
+            p_2q=p_2q
+        )
+    except SimulationResourceError as exc:
+        return {
+            "status": "resource_limit_exceeded",
+            "resource_estimate": exc.report
+        }
 
     expected_target_dimension = 2 ** logical_num_qubits
 
@@ -265,7 +287,17 @@ def evaluate_gate_synthesis_robustness(
             "Noisy channel evaluation currently does not support ancillas."
         )
 
-    noisy_channel = simulate_noisy_channel(circuit, p_1q=p_1q, p_2q=p_2q)
+    try:
+        noisy_channel = simulate_noisy_channel(
+            circuit,
+            p_1q=p_1q,
+            p_2q=p_2q
+        )
+    except SimulationResourceError as exc:
+        return {
+            "status": "resource_limit_exceeded",
+            "resource_estimate": exc.report
+        }
     noisy_fidelity = float(process_fidelity(noisy_channel, target_operator))
 
     fidelity_drop = ideal_fidelity - noisy_fidelity
@@ -295,11 +327,17 @@ def evaluate_circuit_optimization_robustness(
             "Noisy channel evaluation currently does not support ancillas."
         )
 
-    comparison = compare_circuit_isometries(
-        original_circuit,
-        optimized_circuit,
-        logical_num_qubits
-    )
+    try:
+        comparison = compare_circuit_isometries(
+            original_circuit,
+            optimized_circuit,
+            logical_num_qubits
+        )
+    except SimulationResourceError as exc:
+        return {
+            "status": "resource_limit_exceeded",
+            "resource_estimate": exc.report
+        }
 
     function_preserved = (
             comparison["isometry_fidelity"] >= 0.999
@@ -309,6 +347,11 @@ def evaluate_circuit_optimization_robustness(
 
     if not function_preserved:
         return {"status": "function_not_preserved"}
+    check_simulation_resources(
+        original_circuit.num_qubits,
+        "superop",
+        simultaneous_objects=2
+    )
     original_noisy_channel = simulate_noisy_channel(original_circuit, p_1q=p_1q, p_2q=p_2q)
     optimized_noisy_channel = simulate_noisy_channel(optimized_circuit, p_1q=p_1q, p_2q=p_2q)
     optimized_target_operator = Operator(optimized_circuit)
@@ -557,7 +600,6 @@ def evaluate(
         )
 
     else:
-
         result = evaluate_circuit_optimization(
             original_circuit,
             circuit,
@@ -573,7 +615,12 @@ def evaluate(
                 f"Noise profile is missing: {missing_keys}"
             )
 
-        if not result["functional"]:
+        functional = result.get(
+            "functional",
+            result.get("function_preserved", False)
+        )
+
+        if not functional:
 
             result["robustness"] = {
                 "status": "not_functional",
@@ -617,12 +664,45 @@ def evaluate(
                 robustness["noise_profile_id"] = noise_profile.get("profile_id")
                 result["robustness"] = robustness
 
-        else:
 
-            result["robustness"] = {
-                "status": "not_implemented_yet",
-                "noise_profile_id": noise_profile.get("profile_id")
-            }
+        elif task == "circuit_optimization":
+
+            if (
+
+                    original_circuit.num_qubits != logical_num_qubits
+
+                    or circuit.num_qubits != logical_num_qubits
+
+            ):
+
+                result["robustness"] = {
+
+                    "status": "not_supported_ancillas",
+
+                    "noise_profile_id": noise_profile.get("profile_id")
+
+                }
+
+
+            else:
+
+                robustness = evaluate_circuit_optimization_robustness(
+
+                    original_circuit,
+
+                    circuit,
+
+                    logical_num_qubits,
+
+                    p_1q=noise_profile["p_1q"],
+
+                    p_2q=noise_profile["p_2q"]
+
+                )
+
+                robustness["noise_profile_id"] = noise_profile.get("profile_id")
+
+                result["robustness"] = robustness
 
     result["benchmark_id"] = benchmark_id
     result["valid"] = True

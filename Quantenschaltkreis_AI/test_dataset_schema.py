@@ -273,6 +273,38 @@ class TestDatasetRelationships(unittest.TestCase):
         self.candidate_less_good = make_candidate("cand_less_good", self.task["task_id"], gate_count=2)
         self.manifest = make_manifest(simple_states_group_1="train")
 
+
+    def test_large_circuit_structure_has_no_global_qubit_cap(self):
+        task = make_task(
+            "task_large_40q",
+            task_type="circuit_optimization",
+            family_id="large_registers",
+            split_group_id="large_registers_group",
+        )
+        task["logical_num_qubits"] = 20
+        task["constraints"]["ancilla_policy"] = {
+            "allow_ancillas": True,
+            "max_ancilla_qubits": 20,
+            "must_return_to_zero": True,
+        }
+        task["input"]["data"]["original_circuit"] = {
+            "circuit_num_qubits": 20,
+            "gates": [],
+        }
+        candidate = make_candidate("cand_40q", "task_large_40q", gates=[])
+        candidate["parsed_candidate"]["circuit_num_qubits"] = 40
+        manifest = make_manifest(large_registers_group="train")
+
+        bundle = validate_dataset_bundle(
+            tasks=[task],
+            solutions=[],
+            candidates=[candidate],
+            preferences=[],
+            split_manifest=manifest,
+        )
+
+        self.assertEqual(bundle["candidates"]["cand_40q"]["parsed_candidate"]["circuit_num_qubits"], 40)
+
     def test_valid_bundle(self):
         bundle = validate_dataset_bundle(
             tasks=[self.task],

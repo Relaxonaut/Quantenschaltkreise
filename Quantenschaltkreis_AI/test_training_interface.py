@@ -14,6 +14,8 @@ import unittest
 from pathlib import Path
 from typing import Any
 
+from simulation_resources import SimulationResourceError
+
 from training_interface import (
     CandidateFormatError,
     TaskFormatError,
@@ -121,6 +123,50 @@ class TestTaskHandling(unittest.TestCase):
         self.assertEqual(validate_task(state_task())["task_type"], "state_preparation")
         self.assertEqual(validate_task(gate_task())["task_type"], "gate_synthesis")
         self.assertEqual(validate_task(optimization_task())["task_type"], "circuit_optimization")
+
+    def test_evaluate_candidate_returns_resource_status_for_large_dense_task(self):
+        task = gate_task()
+        task["logical_num_qubits"] = 13
+        task["input"]["data"]["matrix"] = [[] for _ in range(2**13)]
+
+        result = self.interface.evaluate_candidate(
+            task,
+            {"circuit_num_qubits": 13, "gates": []},
+        )
+
+        self.assertEqual(result["evaluation_status"], "resource_limit_exceeded")
+        self.assertEqual(result["resource_estimate"]["method"], "operator")
+
+    def test_large_dense_gate_target_is_stopped_by_memory_estimate(self):
+        task = gate_task()
+        task["logical_num_qubits"] = 13
+        task["input"]["data"]["matrix"] = [[] for _ in range(2**13)]
+
+        with self.assertRaises(SimulationResourceError):
+            validate_task(task)
+
+    def test_task_and_candidate_allow_twenty_logical_and_twenty_ancilla_qubits(self):
+        task = optimization_task()
+        task["logical_num_qubits"] = 20
+        task["constraints"]["ancilla_policy"] = {
+            "allow_ancillas": True,
+            "max_ancilla_qubits": 20,
+            "must_return_to_zero": True,
+        }
+        task["input"]["data"]["original_circuit"] = {
+            "circuit_num_qubits": 20,
+            "gates": [],
+        }
+        candidate = {
+            "circuit_num_qubits": 40,
+            "gates": [{"gate": "h", "qubits": [39]}],
+        }
+
+        normalized_task = validate_task(task)
+        normalized_candidate = self.interface.validate_candidate(candidate, normalized_task)
+
+        self.assertEqual(normalized_task["logical_num_qubits"], 20)
+        self.assertEqual(normalized_candidate["circuit_num_qubits"], 40)
 
     def test_model_input_has_same_outer_keys_and_hides_internal_fields(self):
         expected = {"task_type", "description", "logical_num_qubits", "constraints", "input"}
@@ -327,6 +373,24 @@ except ImportError:
     HAS_QISKIT = False
 
 
+class TestResourceFeedback(unittest.TestCase):
+    def test_build_feedback_explains_resource_limit(self):
+        feedback = TrainingInterface().build_feedback(
+            state_task(),
+            {
+                "evaluation_status": "resource_limit_exceeded",
+                "resource_estimate": {
+                    "method": "superop",
+                    "estimated_memory_bytes": 4096,
+                    "memory_budget_bytes": 1024,
+                },
+                "errors": ["budget exceeded"],
+            },
+        )
+        self.assertIn("Speicherbedarf", feedback["content"])
+        self.assertIn("superop", feedback["content"])
+
+
 @unittest.skipUnless(HAS_QISKIT, "Qiskit ist in dieser Python-Umgebung nicht installiert.")
 class TestQiskitIntegration(unittest.TestCase):
     def setUp(self):
@@ -354,6 +418,25 @@ class TestQiskitIntegration(unittest.TestCase):
         self.assertTrue(result["valid"])
         self.assertTrue(result["functional"])
         self.assertTrue(result["optimization"]["objective_satisfied"])
+
+    def test_simulation_resource_error_has_own_status(self):
+        def limited_evaluator(*args, **kwargs):
+            raise SimulationResourceError({
+                "method": "statevector",
+                "num_qubits": 30,
+                "raw_memory_bytes": 1 << 34,
+                "estimated_memory_bytes": 1 << 36,
+                "safety_factor": 4.0,
+                "simultaneous_objects": 1,
+                "memory_budget_bytes": 1 << 30,
+                "within_budget": False,
+            })
+
+        interface = TrainingInterface(evaluator_fn=limited_evaluator)
+        candidate = {"circuit_num_qubits": 1, "gates": [{"gate": "h", "qubits": [0]}]}
+        result = interface.evaluate_candidate(state_task(), candidate)
+        self.assertEqual(result["evaluation_status"], "resource_limit_exceeded")
+        self.assertEqual(result["resource_estimate"]["method"], "statevector")
 
     def test_resource_limit_is_enforced_by_interface(self):
         task = state_task()

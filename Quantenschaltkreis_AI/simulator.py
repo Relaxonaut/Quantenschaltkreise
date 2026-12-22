@@ -1,4 +1,4 @@
-"""Ideal and depolarizing-noise simulation for small quantum circuits.
+"""Ideal and depolarizing-noise simulation for quantum circuits.
 
 The ideal ``simulate`` function is intentionally kept unchanged in behavior.
 The noisy functions use a Pauli depolarizing channel applied after every
@@ -20,10 +20,7 @@ from qiskit.quantum_info import (
     SuperOp,
 )
 
-
-# A dense n-qubit SuperOp has dimension 4**n by 4**n. Keep the process-level
-# simulation bounded so an accidental large-circuit call cannot exhaust RAM.
-MAX_NOISY_CHANNEL_QUBITS = 5
+from simulation_resources import check_simulation_resources
 
 
 _PAULI_MATRICES = {
@@ -34,8 +31,19 @@ _PAULI_MATRICES = {
 }
 
 
-def simulate(circuit: QuantumCircuit) -> Statevector:
+def simulate(
+    circuit: QuantumCircuit,
+    *,
+    max_memory_bytes: int | None = None,
+) -> Statevector:
     """Simulate a circuit ideally from the all-zero initial state."""
+    if not isinstance(circuit, QuantumCircuit):
+        raise TypeError("circuit must be a qiskit.QuantumCircuit.")
+    check_simulation_resources(
+        circuit.num_qubits,
+        "statevector",
+        memory_budget_bytes=max_memory_bytes,
+    )
     state = Statevector.from_instruction(circuit)
     return state
 
@@ -181,12 +189,20 @@ def simulate_noisy_state(
     circuit: QuantumCircuit,
     p_1q: float = 0.001,
     p_2q: float = 0.01,
+    *,
+    max_memory_bytes: int | None = None,
 ) -> DensityMatrix:
     """Simulate a noisy circuit from |0...0> and return its density matrix.
 
     Use this for state-preparation tasks. ``p_1q`` and ``p_2q`` are the total
     probabilities of a non-identity Pauli error after a one- or two-qubit gate.
     """
+    _validate_noisy_circuit(circuit)
+    check_simulation_resources(
+        circuit.num_qubits,
+        "density_matrix",
+        memory_budget_bytes=max_memory_bytes,
+    )
     noisy_circuit = _build_noisy_circuit(circuit, p_1q, p_2q)
     return DensityMatrix.from_instruction(noisy_circuit)
 
@@ -195,21 +211,15 @@ def simulate_noisy_channel(
     circuit: QuantumCircuit,
     p_1q: float = 0.001,
     p_2q: float = 0.01,
+    *,
+    max_memory_bytes: int | None = None,
 ) -> SuperOp:
-    """Return the complete noisy process as a Qiskit SuperOp.
-
-    Use this for gate-synthesis and circuit-optimization process comparisons.
-    The dense process representation grows rapidly, so this first version is
-    restricted to at most ``MAX_NOISY_CHANNEL_QUBITS`` total circuit qubits.
-    Ancilla-assisted process scoring is not handled by this function yet.
-    """
+    """Return the complete noisy process as a Qiskit SuperOp."""
     _validate_noisy_circuit(circuit)
-
-    if circuit.num_qubits > MAX_NOISY_CHANNEL_QUBITS:
-        raise ValueError(
-            "Noisy process simulation is limited to "
-            f"{MAX_NOISY_CHANNEL_QUBITS} total qubits in this version."
-        )
-
+    check_simulation_resources(
+        circuit.num_qubits,
+        "superop",
+        memory_budget_bytes=max_memory_bytes,
+    )
     noisy_circuit = _build_noisy_circuit(circuit, p_1q, p_2q)
     return SuperOp(noisy_circuit)

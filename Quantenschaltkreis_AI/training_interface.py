@@ -18,6 +18,8 @@ from copy import deepcopy
 from pathlib import Path
 from typing import Any, Callable, Iterable, Mapping, Sequence
 
+from simulation_resources import SimulationResourceError, check_simulation_resources
+
 
 SCHEMA_VERSION = "1.0"
 TASK_TYPES = {
@@ -302,6 +304,7 @@ def validate_task(task: Mapping[str, Any]) -> dict[str, Any]:
     input_data = _require_mapping(input_source.get("data"), "input.data")
 
     if task_type == "state_preparation":
+        check_simulation_resources(logical_num_qubits, "statevector")
         unexpected_input_fields = set(input_data) - {
             "encoding", "qubit_order", "global_phase_irrelevant", "amplitudes"
         }
@@ -351,6 +354,7 @@ def validate_task(task: Mapping[str, Any]) -> dict[str, Any]:
         dimension = 2 ** logical_num_qubits
         if len(raw_matrix) != dimension:
             raise TaskFormatError(f"target_operator.matrix muss {dimension} Zeilen enthalten.")
+        check_simulation_resources(logical_num_qubits, "operator")
         matrix: list[list[complex]] = []
         for row_index, row in enumerate(raw_matrix):
             if not isinstance(row, list) or len(row) != dimension:
@@ -634,7 +638,17 @@ class TrainingInterface:
         a mathematically wrong but structurally valid circuit and from evaluator
         failures.
         """
-        normalized_task = validate_task(task)
+        try:
+            normalized_task = validate_task(task)
+        except SimulationResourceError as exc:
+            result = self._failed_result(
+                task,
+                status="resource_limit_exceeded",
+                error=str(exc),
+            )
+            result["resource_estimate"] = exc.report
+            return result
+
         try:
             parsed = self.parse_candidate(candidate)
             normalized_candidate = self.validate_candidate(parsed, normalized_task)
@@ -682,6 +696,14 @@ class TrainingInterface:
             raw_result = evaluator_fn(task_type, circuit, **evaluator_kwargs)
             if not isinstance(raw_result, Mapping):
                 raise TypeError("evaluator.evaluate() muss ein Dictionary zurückgeben.")
+        except SimulationResourceError as exc:
+            result = self._failed_result(
+                normalized_task,
+                status="resource_limit_exceeded",
+                error=str(exc),
+            )
+            result["resource_estimate"] = exc.report
+            return result
         except Exception as exc:
             return self._failed_result(
                 normalized_task,
@@ -873,6 +895,13 @@ class TrainingInterface:
             lines.append("Die Ausgabe hat nicht das geforderte JSON-Schaltkreisformat.")
         elif status == "evaluation_error":
             lines.append("Der Evaluator konnte den Kandidaten nicht bewerten. Dies ist kein bestätigtes mathematisches Feedback.")
+        elif status == "resource_limit_exceeded":
+            lines.append("Die Bewertung wurde vor der Simulation abgebrochen, weil der geschätzte Speicherbedarf das konfigurierte Ressourcenbudget überschreitet.")
+            estimate = evaluation.get("resource_estimate") or {}
+            if estimate:
+                lines.append(f"Bewertungsmethode: {estimate.get('method')}")
+                lines.append(f"Geschätzter Speicherbedarf: {estimate.get('estimated_memory_bytes')} Bytes")
+                lines.append(f"Speicherbudget: {estimate.get('memory_budget_bytes')} Bytes")
         else:
             lines.append(f"Formal gültig: {evaluation.get('valid')}")
             lines.append(f"Funktion erfüllt: {evaluation.get('functional')}")
@@ -892,7 +921,10 @@ class TrainingInterface:
         if errors:
             lines.append("Probleme:")
             lines.extend(f"- {error}" for error in errors)
-        lines.append("Überarbeite den Schaltkreis. Gib ausschließlich das vereinbarte JSON-Objekt zurück.")
+        if status == "resource_limit_exceeded":
+            lines.append("Es liegt keine Aussage zur mathematischen Korrektheit des Kandidaten vor, da die Bewertung nicht ausgeführt wurde.")
+        else:
+            lines.append("Überarbeite den Schaltkreis. Gib ausschließlich das vereinbarte JSON-Objekt zurück.")
         return {"role": "user", "content": "\n".join(lines)}
 
 

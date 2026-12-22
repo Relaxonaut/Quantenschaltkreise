@@ -13,6 +13,10 @@ from simulator import (
     simulate_noisy_channel,
     simulate_noisy_state,
 )
+from simulation_resources import (
+    SimulationResourceError,
+    estimate_simulation_resources,
+)
 
 
 class TestNoisySimulator(unittest.TestCase):
@@ -124,12 +128,36 @@ class TestNoisySimulator(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "directive|barrier"):
                     noisy_simulator(circuit)
 
-    def test_process_simulation_has_qubit_limit(self):
+    def test_process_simulation_uses_memory_budget_instead_of_qubit_limit(self):
         circuit = QuantumCircuit(6)
         circuit.h(0)
 
-        with self.assertRaises(ValueError):
-            simulate_noisy_channel(circuit, p_1q=0.0, p_2q=0.0)
+        with self.assertRaises(SimulationResourceError) as context:
+            simulate_noisy_channel(
+                circuit,
+                p_1q=0.0,
+                p_2q=0.0,
+                max_memory_bytes=1024,
+            )
+
+        self.assertEqual(context.exception.report["method"], "superop")
+        self.assertEqual(context.exception.report["num_qubits"], 6)
+        self.assertFalse(context.exception.report["within_budget"])
+
+    def test_ideal_simulation_checks_estimated_memory_before_execution(self):
+        circuit = QuantumCircuit(30)
+
+        with self.assertRaises(SimulationResourceError) as context:
+            simulate(circuit, max_memory_bytes=1024)
+
+        self.assertEqual(context.exception.report["method"], "statevector")
+
+    def test_resource_estimator_reports_large_circuits_without_qubit_cap(self):
+        report = estimate_simulation_resources(20, "superop")
+
+        self.assertEqual(report["num_qubits"], 20)
+        self.assertGreater(report["estimated_memory_bytes"], 0)
+        self.assertEqual(report["method"], "superop")
 
 
 if __name__ == "__main__":

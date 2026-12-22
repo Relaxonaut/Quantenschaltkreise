@@ -1,0 +1,50 @@
+{
+  "summary": {
+    "task_count": 105,
+    "solution_count": 105,
+    "candidate_count": 1316,
+    "preference_pair_count": 1219,
+    "split_group_count": 102,
+    "split_counts": {
+      "test": 18,
+      "train": 74,
+      "validation": 10
+    }
+  },
+  "task_type_counts": {
+    "state_preparation": 35,
+    "gate_synthesis": 35,
+    "circuit_optimization": 35
+  },
+  "candidate_source_counts": {
+    "reference": 105,
+    "algorithmic_generator": 541,
+    "transformation": 670
+  },
+  "candidate_processing_counts": {
+    "evaluated": 1316
+  },
+  "split_task_counts": {
+    "train": 77,
+    "test": 18,
+    "validation": 10
+  },
+  "split_candidate_counts": {
+    "train": 975,
+    "test": 210,
+    "validation": 131
+  },
+  "completed_ideal_evaluations": 1316,
+  "functional_candidates": 1015,
+  "functional_rate_among_completed": 0.7712765957446809,
+  "optimization_objectives_satisfied": 287,
+  "completed_robustness_profiles": 0,
+  "noncompleted_robustness_profiles": 0,
+  "duplicate_candidate_circuits_within_task": 0,
+  "duplicate_task_content_groups": [],
+  "split_group_counts": {
+    "test": 18,
+    "train": 74,
+    "validation": 10
+  }
+}
